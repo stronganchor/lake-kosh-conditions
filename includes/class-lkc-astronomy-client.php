@@ -9,6 +9,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class LKC_Astronomy_Client {
 	const TRANSIENT_KEY = 'lkc_usno_astronomy';
+	const FAILURE_KEY = 'lkc_usno_retry_after';
 
 	public function get_astronomy( bool $force_refresh = false ) {
 		if ( ! $force_refresh ) {
@@ -16,24 +17,40 @@ class LKC_Astronomy_Client {
 			if ( is_array( $cached ) ) {
 				return $cached;
 			}
+			if ( get_transient( self::FAILURE_KEY ) ) {
+				return new WP_Error( 'lkc_astronomy_unavailable', 'Astronomy provider is temporarily unavailable.' );
+			}
 		}
 
 		$settings = LKC_Settings::get();
 		$days     = array();
 		$errors   = array();
+		// One bounded budget for the whole forecast, not 15 seconds per day.
+		$deadline = microtime( true ) + 4;
 
 		for ( $offset = 0; $offset < (int) $settings['forecast_days']; $offset++ ) {
 			$date = $this->local_date( (int) $offset, (string) $settings['timezone'] );
-			$day  = $this->fetch_day( $date, $settings );
+			$remaining = $deadline - microtime( true );
+			if ( $remaining <= 0 ) {
+				$errors[] = 'Astronomy refresh time budget exhausted.';
+				break;
+			}
+			$day = $this->fetch_day( $date, $settings, min( 2, $remaining ) );
 
 			if ( is_wp_error( $day ) ) {
 				$errors[] = $day->get_error_message();
-				continue;
+				break;
 			}
 
 			if ( is_array( $day ) ) {
 				$days[ $date ] = $day;
 			}
+		}
+
+		if ( ! empty( $errors ) ) {
+			set_transient( self::FAILURE_KEY, 1, 5 * MINUTE_IN_SECONDS );
+		} else {
+			delete_transient( self::FAILURE_KEY );
 		}
 
 		if ( empty( $days ) && ! empty( $errors ) ) {
@@ -48,7 +65,8 @@ class LKC_Astronomy_Client {
 		);
 
 		$ttl = max( 1, (int) $settings['refresh_hours'] ) * HOUR_IN_SECONDS;
-		set_transient( self::TRANSIENT_KEY, $data, $ttl );
+		// Retry partial data soon, while keeping its already usable days.
+		set_transient( self::TRANSIENT_KEY, $data, empty( $errors ) ? $ttl : 5 * MINUTE_IN_SECONDS );
 
 		return $data;
 	}
@@ -59,9 +77,10 @@ class LKC_Astronomy_Client {
 
 	public static function clear_cache(): void {
 		delete_transient( self::TRANSIENT_KEY );
+		delete_transient( self::FAILURE_KEY );
 	}
 
-	private function fetch_day( string $date, array $settings ) {
+	private function fetch_day( string $date, array $settings, float $timeout ) {
 		$tz_offset = $this->timezone_offset_hours( $date, (string) $settings['timezone'] );
 		$url       = add_query_arg(
 			array(
@@ -75,7 +94,7 @@ class LKC_Astronomy_Client {
 		$response = wp_remote_get(
 			$url,
 			array(
-				'timeout'    => 15,
+				'timeout'    => $timeout,
 				'user-agent' => 'LakeKoshConditions/' . LKC_VERSION . '; ' . home_url( '/' ),
 			)
 		);

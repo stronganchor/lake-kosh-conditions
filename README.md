@@ -16,6 +16,12 @@ WordPress plugin for Lake Kosh boating and fishing recommendations.
   - `[lake_kosh_boating_conditions view="summary" detail_url="/boating-conditions/"]`
   - `[lake_kosh_fishing_conditions view="summary" detail_url="/fishing-conditions/"]`
 
+## Provider outage behavior
+
+Astronomy refreshes have a four-second total request budget and a two-second per-request limit. A failed request stops the remaining daily requests and suppresses visitor retries for five minutes. Cached astronomy is still used normally, partial data is retried after five minutes, and missing astronomy uses the existing weather-only fishing fallback. Scheduled forced refreshes can recover immediately, even during the retry delay. No stale weather is substituted, and weather fetching is unchanged.
+
+Run `php tests/astronomy-outage.php` for offline cold-cache, warm-cache, outage, partial-data, budget and successful-refresh checks.
+
 ## Display Notes
 
 - Full boating output shows one featured window, one recommended window per day, and each window card has its own hourly detail table.
