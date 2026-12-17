@@ -10,18 +10,73 @@ if ( ! defined( 'ABSPATH' ) ) {
 class LKC_Astronomy_Client {
 	const TRANSIENT_KEY = 'lkc_usno_astronomy';
 	const FAILURE_KEY = 'lkc_usno_retry_after';
+	const LOCK_KEY = 'lkc_usno_refresh_lock';
+	const LOCK_TTL = 30;
 
 	public function get_astronomy( bool $force_refresh = false ) {
 		if ( ! $force_refresh ) {
-			$cached = get_transient( self::TRANSIENT_KEY );
-			if ( is_array( $cached ) ) {
+			$cached = $this->cached_result();
+			if ( null !== $cached ) {
 				return $cached;
-			}
-			if ( get_transient( self::FAILURE_KEY ) ) {
-				return new WP_Error( 'lkc_astronomy_unavailable', 'Astronomy provider is temporarily unavailable.' );
 			}
 		}
 
+		$lock = $this->acquire_refresh_lock();
+		if ( null === $lock ) {
+			return $this->cached_result() ?? new WP_Error(
+				'lkc_astronomy_refreshing', 'Astronomy is temporarily unavailable while a refresh is in progress.'
+			);
+		}
+
+		try {
+			// A previous worker may have populated the cache just before releasing the lock.
+			if ( ! $force_refresh ) {
+				$cached = $this->cached_result();
+				if ( null !== $cached ) {
+					return $cached;
+				}
+			}
+			return $this->fetch_astronomy();
+		} finally {
+			global $wpdb;
+			$wpdb->delete( $wpdb->options, array( 'option_name' => self::LOCK_KEY, 'option_value' => $lock ) );
+		}
+	}
+
+	private function cached_result() {
+		$cached = get_transient( self::TRANSIENT_KEY );
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+		if ( get_transient( self::FAILURE_KEY ) ) {
+			return new WP_Error( 'lkc_astronomy_unavailable', 'Astronomy provider is temporarily unavailable.' );
+		}
+		return null;
+	}
+
+	private function acquire_refresh_lock(): ?string {
+		global $wpdb;
+		$now = time();
+		$lock = ( $now + self::LOCK_TTL ) . ':' . wp_generate_uuid4();
+		// The unique option name serializes workers independently of the object cache.
+		$insert = $wpdb->prepare(
+			"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+			self::LOCK_KEY,
+			$lock
+		);
+		if ( 1 === $wpdb->query( $insert ) ) {
+			return $lock;
+		}
+		$expired = $wpdb->query( $wpdb->prepare(
+			"DELETE FROM {$wpdb->options} WHERE option_name = %s
+			 AND CAST(SUBSTRING_INDEX(option_value, ':', 1) AS UNSIGNED) <= %d",
+			self::LOCK_KEY,
+			$now
+		) );
+		return 1 === $expired && 1 === $wpdb->query( $insert ) ? $lock : null;
+	}
+
+	private function fetch_astronomy() {
 		$settings = LKC_Settings::get();
 		$days     = array();
 		$errors   = array();

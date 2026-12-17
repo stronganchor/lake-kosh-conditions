@@ -3,7 +3,7 @@ Contributors: stronganchor
 Tags: weather, boating, fishing, lake
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 0.2.3
+Stable tag: 0.2.4
 License: GPLv2 or later
 
 Weather-backed boating and fishing condition recommendations for Lake Koshkonong.
@@ -20,6 +20,9 @@ Shortcodes:
 * `[lake_kosh_fishing_conditions view="summary" detail_url="/fishing-conditions/"]`
 
 == Changelog ==
+
+= 0.2.4 =
+* Prevented concurrent requests from starting duplicate astronomy refreshes.
 
 = 0.2.3 =
 * Bound astronomy requests to four seconds total and back off failed visitor retries for five minutes.
